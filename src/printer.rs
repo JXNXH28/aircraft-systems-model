@@ -1,7 +1,10 @@
-use crate::electrical::{BatteryFlow, Bus, BusSectionId, DcBusSource, ElectricalPower, State};
+use crate::electrical::{
+    BatteryFlow, Bus, BusSectionId, ConsumerSupply, DcBusSource, ElectricalPower, State,
+};
+use std::io::{self, Write};
 
 const WIDTH: usize = 90;
-const HEIGHT: usize = 28;
+const HEIGHT: usize = 30;
 
 const RESET: &str = "\x1B[0m";
 const FG_CYAN_BOLD: &str = "\x1B[1;36m";
@@ -120,7 +123,10 @@ impl Canvas {
     }
 
     fn flush(self) {
-        for row in self.grid {
+        let mut output = String::new();
+        output.push_str("\x1B[2J\x1B[H");
+
+        for (row_index, row) in self.grid.into_iter().enumerate() {
             let last_non_space = row.iter().rposition(|cell| cell.ch != ' ').unwrap_or(0);
 
             let mut line = String::new();
@@ -136,8 +142,15 @@ impl Canvas {
             }
 
             line.push_str(RESET);
-            print!("{}\r\n", line);
+            output.push_str(&line);
+
+            if row_index + 1 < HEIGHT {
+                output.push_str("\r\n");
+            }
         }
+
+        let _ = io::stdout().write_all(output.as_bytes());
+        let _ = io::stdout().flush();
     }
 }
 
@@ -153,13 +166,13 @@ struct Layout {
     source_row: usize,
     source_width: usize,
     source_height: usize,
-    tie_row: usize,
+    ac_feed_row: usize,
     bus_row: usize,
+    dc_feed_row: usize,
     dc_bus_row: usize,
     bus_left_col: usize,
     bus_right_col: usize,
     bus_width: usize,
-    bus_height: usize,
     loads_start_row: usize,
     footer_rule_row: usize,
     footer_row: usize,
@@ -180,14 +193,14 @@ impl Default for Layout {
             source_row: 3,
             source_width: 24,
             source_height: 8,
-            tie_row: 12,
+            ac_feed_row: 12,
             bus_row: 14,
-            dc_bus_row: 18,
+            dc_feed_row: 18,
+            dc_bus_row: 19,
             bus_left_col: 18,
             bus_right_col: 50,
             bus_width: 22,
-            bus_height: 3,
-            loads_start_row: 21,
+            loads_start_row: 23,
             footer_rule_row: HEIGHT - 4,
             footer_row: HEIGHT - 3,
             controls_row: HEIGHT - 2,
@@ -196,8 +209,6 @@ impl Default for Layout {
 }
 
 pub fn print_ecam(bus: &Bus) {
-    clear_screen();
-
     let layout = Layout::default();
     let mut canvas = Canvas::new();
 
@@ -209,10 +220,6 @@ pub fn print_ecam(bus: &Bus) {
     draw_footer(&mut canvas, &layout, bus);
 
     canvas.flush();
-}
-
-fn clear_screen() {
-    print!("\x1B[2J\x1B[H");
 }
 
 fn draw_frame(canvas: &mut Canvas, layout: &Layout) {
@@ -273,42 +280,44 @@ fn draw_sources(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     canvas.vline(
         left_drop_col,
         drop_start,
-        layout.tie_row - 1,
-        '│',
-        Style::Dim,
-    );
-    canvas.vline(
-        tru_drop_col,
-        drop_start,
-        layout.dc_bus_row - 1,
+        layout.ac_feed_row - 1,
         '│',
         Style::Dim,
     );
     canvas.vline(
         right_drop_col,
         drop_start,
-        layout.dc_bus_row - 1,
+        layout.dc_feed_row - 1,
         '│',
         Style::Dim,
     );
     let left_bus_center = layout.bus_left_col + layout.bus_width / 2;
-    let right_bus_center = layout.bus_right_col + layout.bus_width / 2;
 
     canvas.hline(
-        layout.tie_row,
+        layout.ac_feed_row,
         left_drop_col,
-        right_bus_center,
+        left_bus_center,
         '─',
         Style::Dim,
     );
-    canvas.put_char(layout.tie_row, left_drop_col, '┴', Style::Dim);
-    canvas.put_char(layout.tie_row, left_bus_center, '┬', Style::Dim);
-    canvas.put_char(layout.tie_row, right_bus_center, '┬', Style::Dim);
+    canvas.put_char(layout.ac_feed_row, left_drop_col, '┴', Style::Dim);
+    canvas.put_char(layout.ac_feed_row, left_bus_center, '┬', Style::Dim);
+    canvas.put(layout.ac_feed_row, left_drop_col + 3, "AC", Style::Dim);
 
-    let dc_feed_row = layout.dc_bus_row - 1;
-    canvas.hline(dc_feed_row, tru_drop_col, right_drop_col, '─', Style::Dim);
-    canvas.put_char(dc_feed_row, tru_drop_col, '┴', Style::Dim);
-    canvas.put_char(dc_feed_row, right_drop_col, '┘', Style::Dim);
+    canvas.hline(drop_start, tru_drop_col, right_drop_col, '─', Style::Dim);
+    canvas.put_char(drop_start, tru_drop_col, '└', Style::Dim);
+    canvas.put_char(drop_start, right_drop_col, '┤', Style::Dim);
+
+    canvas.hline(
+        layout.dc_feed_row,
+        tru_drop_col,
+        right_drop_col,
+        '─',
+        Style::Dim,
+    );
+    canvas.put_char(layout.dc_feed_row, tru_drop_col, '┌', Style::Dim);
+    canvas.put_char(layout.dc_feed_row, right_drop_col, '┘', Style::Dim);
+    canvas.put(layout.dc_feed_row, tru_drop_col + 3, "DC", Style::Dim);
 }
 
 fn draw_power_source_card(
@@ -469,18 +478,10 @@ fn draw_bus(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     );
 
     let left_center = layout.bus_left_col + layout.bus_width / 2;
-    let right_center = layout.bus_right_col + layout.bus_width / 2;
 
     canvas.vline(
         left_center,
-        layout.tie_row + 1,
-        layout.bus_row - 1,
-        '│',
-        Style::Dim,
-    );
-    canvas.vline(
-        right_center,
-        layout.tie_row + 1,
+        layout.ac_feed_row + 1,
         layout.bus_row - 1,
         '│',
         Style::Dim,
@@ -515,31 +516,22 @@ fn draw_bus(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         bus,
     );
 
-    let drop_start = layout.bus_row + layout.bus_height;
-    canvas.vline(
-        left_center,
-        drop_start,
+    canvas.put(
         layout.loads_start_row - 1,
-        '│',
+        layout.gen_col,
+        "AC L CONSUMERS",
         Style::Dim,
     );
-    canvas.vline(
-        right_center,
-        drop_start,
+    canvas.put(
         layout.loads_start_row - 1,
-        '│',
+        layout.tru_col,
+        "DC CONSUMERS",
         Style::Dim,
     );
-    canvas.put_centered(
+    canvas.put(
         layout.loads_start_row - 1,
-        left_center,
-        "LOAD L",
-        Style::Dim,
-    );
-    canvas.put_centered(
-        layout.loads_start_row - 1,
-        right_center,
-        "LOAD R",
+        layout.bat_col,
+        "AC R CONSUMERS",
         Style::Dim,
     );
 }
@@ -568,6 +560,7 @@ fn draw_bus_section(
 
 fn draw_dc_bus_section(canvas: &mut Canvas, row: usize, col: usize, width: usize, bus: &Bus) {
     canvas.box_outline(row, col, width, 3, Style::Accent);
+    canvas.put_char(row, col + width / 2, '┬', Style::Dim);
 
     let status_style = if bus.dc_bus.powered {
         Style::Online
@@ -594,27 +587,34 @@ fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     let list_end = layout.footer_rule_row - 1;
     let list_capacity = list_end.saturating_sub(list_start) + 1;
 
-    let left_center = layout.bus_left_col + layout.bus_width / 2;
-    let right_center = layout.bus_right_col + layout.bus_width / 2;
-
     let left_indices = bus
         .consumers
         .iter()
         .enumerate()
-        .filter_map(|(idx, consumer)| (consumer.section == BusSectionId::Left).then_some(idx))
+        .filter_map(|(idx, consumer)| {
+            (consumer.supply == ConsumerSupply::AcBus(BusSectionId::Left)).then_some(idx)
+        })
+        .collect::<Vec<_>>();
+    let dc_indices = bus
+        .consumers
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, consumer)| (consumer.supply == ConsumerSupply::DcBus).then_some(idx))
         .collect::<Vec<_>>();
     let right_indices = bus
         .consumers
         .iter()
         .enumerate()
-        .filter_map(|(idx, consumer)| (consumer.section == BusSectionId::Right).then_some(idx))
+        .filter_map(|(idx, consumer)| {
+            (consumer.supply == ConsumerSupply::AcBus(BusSectionId::Right)).then_some(idx)
+        })
         .collect::<Vec<_>>();
 
     draw_consumer_column(
         canvas,
         list_start,
         list_capacity,
-        left_center,
+        layout.gen_col,
         &left_indices,
         bus,
     );
@@ -622,7 +622,15 @@ fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         canvas,
         list_start,
         list_capacity,
-        right_center,
+        layout.tru_col,
+        &dc_indices,
+        bus,
+    );
+    draw_consumer_column(
+        canvas,
+        list_start,
+        list_capacity,
+        layout.bat_col,
         &right_indices,
         bus,
     );
@@ -632,7 +640,7 @@ fn draw_consumer_column(
     canvas: &mut Canvas,
     list_start: usize,
     list_capacity: usize,
-    branch_col: usize,
+    label_col: usize,
     indices: &[usize],
     bus: &Bus,
 ) {
@@ -645,16 +653,12 @@ fn draw_consumer_column(
 
         let consumer = &bus.consumers[idx];
         let row = list_start + visible;
-        let is_last_visible =
-            visible == list_capacity - 1 || idx == *indices.last().unwrap_or(&idx);
-        let branch_char = if is_last_visible { '└' } else { '├' };
-
-        canvas.put_char(row, branch_col, branch_char, Style::Dim);
-        canvas.hline(row, branch_col + 1, branch_col + 4, '─', Style::Dim);
-
         let label = consumer_label(
             idx,
-            consumer.section.label(),
+            consumer.name,
+            consumer.demand.current_type.label(),
+            consumer.demand.voltage,
+            consumer.demand.amperage,
             consumer.is_powered,
             consumer.required_power,
         );
@@ -666,7 +670,7 @@ fn draw_consumer_column(
             Style::Offline
         };
 
-        canvas.put(row, branch_col + 6, &label, style);
+        canvas.put(row, label_col, &label, style);
         visible += 1;
     }
 
@@ -675,7 +679,7 @@ fn draw_consumer_column(
         let row = list_start + visible - 1;
         canvas.put(
             row,
-            branch_col + 30,
+            label_col + 22,
             &format!("+{} more", hidden),
             Style::Dim,
         );
@@ -693,6 +697,11 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
 
     let powered_loads = bus.consumers.iter().filter(|c| c.is_powered).count();
     let required_loads = bus.consumers.iter().filter(|c| c.required_power).count();
+    let powered_required_loads = bus
+        .consumers
+        .iter()
+        .filter(|c| c.required_power && c.is_powered)
+        .count();
 
     let left_style = if bus.sections[0].powered {
         Style::Online
@@ -771,7 +780,7 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         layout.footer_row,
         85,
         &format!("{}/{}", powered_loads, bus.consumers.len()),
-        if powered_loads == required_loads {
+        if powered_required_loads == required_loads {
             Style::Online
         } else {
             Style::Offline
@@ -816,10 +825,21 @@ fn draw_controls(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     canvas.put(row, 72, "QUIT", Style::Dim);
 }
 
-fn consumer_label(index: usize, section: &str, is_powered: bool, required_power: bool) -> String {
+fn consumer_label(
+    index: usize,
+    name: &str,
+    current_type: &str,
+    voltage: u16,
+    amperage: u16,
+    is_powered: bool,
+    required_power: bool,
+) -> String {
     let power = if is_powered { "ON" } else { "OFF" };
-    let mode = if required_power { "REQ" } else { "OPT" };
-    format!("C{:02} {:<8} [{:<3}] {}", index, section, power, mode)
+    let mode = if required_power { "R" } else { "O" };
+    format!(
+        "C{:02} {:.6} {}{}/{}A {} {}",
+        index, name, current_type, voltage, amperage, power, mode
+    )
 }
 
 fn format_power(power: ElectricalPower) -> String {

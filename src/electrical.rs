@@ -251,6 +251,21 @@ pub struct DcBus {
     pub power: Option<ElectricalPower>,
 }
 
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum ConsumerSupply {
+    AcBus(BusSectionId),
+    DcBus,
+}
+
+impl ConsumerSupply {
+    pub fn label(self) -> &'static str {
+        match self {
+            ConsumerSupply::AcBus(section) => section.label(),
+            ConsumerSupply::DcBus => "DC BUS",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Relay {
     pub normally_open: bool,
@@ -440,8 +455,15 @@ impl Bus {
 
         self.battery.update(battery_flow);
 
+        let dc_bus_power = self.dc_bus.power;
+        let section_power = self.sections.map(|section| section.power);
+
         for consumer in self.consumers.iter_mut() {
-            consumer.update(self.sections[consumer.section.index()].powered);
+            let supply_power = match consumer.supply {
+                ConsumerSupply::AcBus(section) => section_power[section.index()],
+                ConsumerSupply::DcBus => dc_bus_power,
+            };
+            consumer.update(supply_power);
         }
     }
 
@@ -543,9 +565,13 @@ impl Bus {
 
         for (i, consumer) in self.consumers.iter().enumerate() {
             println!(
-                "  [{}] section={} required={} powered={}",
+                "  [{}] {} source={} load={} {}V {}A required={} powered={}",
                 i,
-                consumer.section.label(),
+                consumer.name,
+                consumer.supply.label(),
+                consumer.demand.current_type.label(),
+                consumer.demand.voltage,
+                consumer.demand.amperage,
                 consumer.required_power,
                 consumer.is_powered
             );
@@ -606,9 +632,11 @@ impl Bus {
 }
 
 pub struct Consumer {
+    pub name: &'static str,
     pub required_power: bool,
     pub is_powered: bool,
-    pub section: BusSectionId,
+    pub supply: ConsumerSupply,
+    pub demand: ElectricalPower,
 }
 
 #[allow(dead_code)]
@@ -617,16 +645,39 @@ pub fn new_consumer(required_power: bool) -> Consumer {
 }
 
 pub fn new_consumer_on(required_power: bool, section: BusSectionId) -> Consumer {
+    new_ac_consumer_on("AC LOAD", required_power, section, 5)
+}
+
+pub fn new_ac_consumer_on(
+    name: &'static str,
+    required_power: bool,
+    section: BusSectionId,
+    amperage: u16,
+) -> Consumer {
     Consumer {
+        name,
         required_power,
         is_powered: false,
-        section,
+        supply: ConsumerSupply::AcBus(section),
+        demand: ElectricalPower::new(CurrentType::Ac, 115, amperage),
+    }
+}
+
+pub fn new_dc_consumer(name: &'static str, required_power: bool, amperage: u16) -> Consumer {
+    Consumer {
+        name,
+        required_power,
+        is_powered: false,
+        supply: ConsumerSupply::DcBus,
+        demand: ElectricalPower::new(CurrentType::Dc, 28, amperage),
     }
 }
 
 impl Consumer {
-    fn update(&mut self, bus_powered: bool) {
-        self.is_powered = !self.required_power || bus_powered;
+    fn update(&mut self, bus_power: Option<ElectricalPower>) {
+        self.is_powered = bus_power.is_some_and(|power| {
+            power.current_type == self.demand.current_type && power.voltage == self.demand.voltage
+        });
     }
 }
 
@@ -756,5 +807,72 @@ mod tests {
         assert!(!bus.dc_bus.powered);
         assert_eq!(bus.dc_bus.source, DcBusSource::None);
         assert_eq!(bus.battery.flow, BatteryFlow::Idle);
+    }
+
+    #[test]
+    fn ac_consumer_is_powered_by_matching_ac_bus() {
+        let consumers = vec![new_ac_consumer_on("PUMP", true, BusSectionId::Left, 12)];
+        let mut bus = build_bus(new_generator(), new_battery(), consumers);
+
+        bus.update();
+
+        assert_eq!(bus.consumers[0].demand.current_type, CurrentType::Ac);
+        assert_eq!(bus.consumers[0].demand.voltage, 115);
+        assert_eq!(bus.consumers[0].demand.amperage, 12);
+        assert!(bus.consumers[0].is_powered);
+    }
+
+    #[test]
+    fn dc_battery_bus_does_not_power_ac_consumers() {
+        let consumers = vec![new_ac_consumer_on("FAN", false, BusSectionId::Right, 7)];
+        let mut bus = build_bus(new_generator(), new_battery(), consumers);
+        bus.generator.state = State::Off;
+
+        bus.update();
+
+        assert!(bus.dc_bus.powered);
+        assert_eq!(bus.dc_bus.source, DcBusSource::Battery);
+        assert!(!bus.consumers[0].is_powered);
+    }
+
+    #[test]
+    fn dc_consumer_is_powered_by_tru_when_generator_is_on() {
+        let consumers = vec![new_dc_consumer("LIGHTS", true, 4)];
+        let mut bus = build_bus(new_generator(), new_battery(), consumers);
+
+        bus.update();
+
+        assert_eq!(bus.dc_bus.source, DcBusSource::Tru);
+        assert_eq!(bus.consumers[0].supply, ConsumerSupply::DcBus);
+        assert_eq!(bus.consumers[0].demand.current_type, CurrentType::Dc);
+        assert_eq!(bus.consumers[0].demand.voltage, 28);
+        assert_eq!(bus.consumers[0].demand.amperage, 4);
+        assert!(bus.consumers[0].is_powered);
+    }
+
+    #[test]
+    fn battery_powers_dc_consumers_when_generator_is_off() {
+        let consumers = vec![new_dc_consumer("RADIO", true, 6)];
+        let mut bus = build_bus(new_generator(), new_battery(), consumers);
+        bus.generator.state = State::Off;
+
+        bus.update();
+
+        assert_eq!(bus.dc_bus.source, DcBusSource::Battery);
+        assert_eq!(bus.battery.flow, BatteryFlow::Discharging);
+        assert!(bus.consumers[0].is_powered);
+    }
+
+    #[test]
+    fn dc_consumers_are_unpowered_when_dc_bus_is_offline() {
+        let consumers = vec![new_dc_consumer("CABIN", false, 3)];
+        let mut bus = build_bus(new_generator(), new_battery(), consumers);
+        bus.generator.state = State::Off;
+        bus.battery_master_on = false;
+
+        bus.update();
+
+        assert_eq!(bus.dc_bus.source, DcBusSource::None);
+        assert!(!bus.consumers[0].is_powered);
     }
 }

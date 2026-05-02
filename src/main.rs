@@ -5,7 +5,7 @@ use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyModifiers},
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode},
+    terminal::{self, disable_raw_mode, enable_raw_mode},
 };
 use std::{
     io, thread,
@@ -19,21 +19,15 @@ fn main() -> io::Result<()> {
 
     let generator = electrical::new_generator();
     let battery = electrical::new_battery();
-    let consumers = vec![true, false, true];
-
-    let consumers = consumers
-        .into_iter()
-        .enumerate()
-        .map(|(index, required_power)| {
-            let section = if index % 2 == 0 {
-                electrical::BusSectionId::Left
-            } else {
-                electrical::BusSectionId::Right
-            };
-
-            electrical::new_consumer_on(required_power, section)
-        })
-        .collect::<Vec<_>>();
+    let consumers = vec![
+        electrical::new_ac_consumer_on("PUMP", true, electrical::BusSectionId::Left, 12),
+        electrical::new_ac_consumer_on("FAN", false, electrical::BusSectionId::Right, 7),
+        electrical::new_ac_consumer_on("GALLEY", true, electrical::BusSectionId::Left, 18),
+        electrical::new_ac_consumer_on("AVIONICS", true, electrical::BusSectionId::Right, 9),
+        electrical::new_dc_consumer("LIGHTS", true, 4),
+        electrical::new_dc_consumer("RADIO", true, 6),
+        electrical::new_dc_consumer("CABIN", false, 3),
+    ];
 
     let mut bus = electrical::build_bus(generator, battery, consumers);
 
@@ -67,7 +61,12 @@ struct TerminalSession;
 impl TerminalSession {
     fn enter() -> io::Result<TerminalSession> {
         enable_raw_mode()?;
-        execute!(io::stdout(), cursor::Hide)?;
+        execute!(
+            io::stdout(),
+            terminal::EnterAlternateScreen,
+            terminal::Clear(terminal::ClearType::All),
+            cursor::Hide
+        )?;
         Ok(TerminalSession)
     }
 }
@@ -75,7 +74,7 @@ impl TerminalSession {
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), cursor::Show);
+        let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
     }
 }
 
