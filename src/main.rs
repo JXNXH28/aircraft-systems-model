@@ -17,19 +17,21 @@ const DT: Duration = Duration::from_millis(50); // 20 Hz
 fn main() -> io::Result<()> {
     let _terminal = TerminalSession::enter()?;
 
+    // Demo setup for the terminal electrical system model
+
     let generator = electrical::new_generator();
     let battery = electrical::new_battery();
     let consumers = vec![
-        electrical::new_ac_consumer_on("PUMP", true, electrical::BusSectionId::Left, 12),
-        electrical::new_ac_consumer_on("FAN", false, electrical::BusSectionId::Right, 7),
-        electrical::new_ac_consumer_on("GALLEY", true, electrical::BusSectionId::Left, 18),
-        electrical::new_ac_consumer_on("AVIONICS", true, electrical::BusSectionId::Right, 9),
+        electrical::new_ac_consumer_on("PUMP", true, electrical::BusId::AcEss, 12),
+        electrical::new_ac_consumer_on("AVIONICS", true, electrical::BusId::AcEss, 9),
+        electrical::new_ac_consumer_on("GALLEY", false, electrical::BusId::AcBus1, 18),
+        electrical::new_ac_consumer_on("FAN", false, electrical::BusId::AcBus1, 7),
         electrical::new_dc_consumer("LIGHTS", true, 4),
         electrical::new_dc_consumer("RADIO", true, 6),
         electrical::new_dc_consumer("CABIN", false, 3),
     ];
 
-    let mut bus = electrical::build_bus(generator, battery, consumers);
+    let mut bus = electrical::build_bus_system(generator, battery, consumers);
 
     bus.update();
     printer::print_ecam(&bus);
@@ -78,7 +80,8 @@ impl Drop for TerminalSession {
     }
 }
 
-fn handle_input(bus: &mut electrical::Bus) -> io::Result<bool> {
+// Control interface via buttons
+fn handle_input(bus: &mut electrical::ElectricalBusSystem) -> io::Result<bool> {
     while event::poll(Duration::from_millis(0))? {
         if let Event::Key(key) = event::read()? {
             match key.code {

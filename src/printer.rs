@@ -1,10 +1,10 @@
 use crate::electrical::{
-    BatteryFlow, Bus, BusSectionId, ConsumerSupply, DcBusSource, ElectricalPower, State,
+    BatteryFlow, BusId, ConsumerSupply, DcBusSource, ElectricalBusSystem, PowerMeasurement, State,
 };
 use std::io::{self, Write};
 
-const WIDTH: usize = 90;
-const HEIGHT: usize = 30;
+const WIDTH: usize = 112;
+const HEIGHT: usize = 42;
 
 const RESET: &str = "\x1B[0m";
 const FG_CYAN_BOLD: &str = "\x1B[1;36m";
@@ -97,6 +97,10 @@ impl Canvas {
         }
     }
 
+    fn hline_between(&mut self, row: usize, col_a: usize, col_b: usize, ch: char, style: Style) {
+        self.hline(row, col_a.min(col_b), col_a.max(col_b), ch, style);
+    }
+
     fn vline(&mut self, col: usize, row_start: usize, row_end: usize, ch: char, style: Style) {
         for row in row_start..=row_end {
             self.put_char(row, col, ch, style);
@@ -160,19 +164,27 @@ struct Layout {
     frame_width: usize,
     frame_height: usize,
     center_col: usize,
-    gen_col: usize,
-    tru_col: usize,
-    bat_col: usize,
-    source_row: usize,
-    source_width: usize,
-    source_height: usize,
-    ac_feed_row: usize,
-    bus_row: usize,
-    dc_feed_row: usize,
+    battery_row: usize,
+    battery_col: usize,
+    battery_width: usize,
+    card_height: usize,
     dc_bus_row: usize,
-    bus_left_col: usize,
-    bus_right_col: usize,
+    dc_bus_col: usize,
+    dc_bus_width: usize,
+    converter_row: usize,
+    tru_col: usize,
+    inv_col: usize,
+    converter_width: usize,
+    ac_bus_row: usize,
+    ac_ess_col: usize,
+    ac_r_col: usize,
     bus_width: usize,
+    generator_row: usize,
+    generator_col: usize,
+    generator_width: usize,
+    loads_left_col: usize,
+    loads_dc_col: usize,
+    loads_right_col: usize,
     loads_start_row: usize,
     footer_rule_row: usize,
     footer_row: usize,
@@ -182,25 +194,34 @@ struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
+            // Hand-tuned terminal coordinates for a fixed-width ECAM-style layout
             frame_left: 1,
             frame_top: 0,
             frame_width: WIDTH - 2,
             frame_height: HEIGHT,
             center_col: WIDTH / 2,
-            gen_col: 4,
-            tru_col: 33,
-            bat_col: 62,
-            source_row: 3,
-            source_width: 24,
-            source_height: 8,
-            ac_feed_row: 12,
-            bus_row: 14,
-            dc_feed_row: 18,
-            dc_bus_row: 19,
-            bus_left_col: 18,
-            bus_right_col: 50,
-            bus_width: 22,
-            loads_start_row: 23,
+            battery_row: 3,
+            battery_col: 35,
+            battery_width: 42,
+            card_height: 5,
+            dc_bus_row: 10,
+            dc_bus_col: 36,
+            dc_bus_width: 40,
+            converter_row: 15,
+            tru_col: 12,
+            inv_col: 62,
+            converter_width: 36,
+            ac_bus_row: 23,
+            ac_ess_col: 24,
+            ac_r_col: 66,
+            bus_width: 28,
+            generator_row: 28,
+            generator_col: 39,
+            generator_width: 34,
+            loads_left_col: 3,
+            loads_dc_col: 39,
+            loads_right_col: 78,
+            loads_start_row: 35,
             footer_rule_row: HEIGHT - 4,
             footer_row: HEIGHT - 3,
             controls_row: HEIGHT - 2,
@@ -208,14 +229,13 @@ impl Default for Layout {
     }
 }
 
-pub fn print_ecam(bus: &Bus) {
+pub fn print_ecam(bus: &ElectricalBusSystem) {
     let layout = Layout::default();
     let mut canvas = Canvas::new();
 
     draw_frame(&mut canvas, &layout);
     draw_header(&mut canvas, &layout);
-    draw_sources(&mut canvas, &layout, bus);
-    draw_bus(&mut canvas, &layout, bus);
+    draw_diagram(&mut canvas, &layout, bus);
     draw_consumers(&mut canvas, &layout, bus);
     draw_footer(&mut canvas, &layout, bus);
 
@@ -237,89 +257,211 @@ fn draw_header(canvas: &mut Canvas, layout: &Layout) {
     canvas.put_centered(
         2,
         layout.center_col,
-        "AC GENERATOR / TRU DC CONVERSION / BATTERY",
+        "GEN / TRU / BATTERY / INVERTER POWER FLOW",
         Style::Dim,
     );
 }
 
-fn draw_sources(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
-    draw_power_source_card(
+fn draw_diagram(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSystem) {
+    draw_battery_card(
         canvas,
-        layout.source_row,
-        layout.gen_col,
-        layout.source_width,
-        layout.source_height,
-        "GENERATOR",
-        bus.generator.state,
-        bus.generator.output,
+        layout.battery_row,
+        layout.battery_col,
+        layout.battery_width,
+        layout.card_height,
+        bus,
+    );
+
+    draw_dc_bus_section(
+        canvas,
+        layout.dc_bus_row,
+        layout.dc_bus_col,
+        layout.dc_bus_width,
+        bus,
     );
 
     draw_tru_card(
         canvas,
-        layout.source_row,
+        layout.converter_row,
         layout.tru_col,
-        layout.source_width,
-        layout.source_height,
+        layout.converter_width,
+        layout.card_height,
         bus,
     );
 
-    draw_battery_card(
+    draw_inverter_card(
         canvas,
-        layout.source_row,
-        layout.bat_col,
-        layout.source_width,
-        layout.source_height,
+        layout.converter_row,
+        layout.inv_col,
+        layout.converter_width,
+        layout.card_height,
         bus,
     );
 
-    let left_drop_col = layout.gen_col + layout.source_width / 2;
-    let tru_drop_col = layout.tru_col + layout.source_width / 2;
-    let right_drop_col = layout.bat_col + layout.source_width / 2;
-    let drop_start = layout.source_row + layout.source_height;
-
-    canvas.vline(
-        left_drop_col,
-        drop_start,
-        layout.ac_feed_row - 1,
-        '│',
-        Style::Dim,
+    draw_bus_section(
+        canvas,
+        layout.ac_bus_row,
+        layout.ac_ess_col,
+        layout.bus_width,
+        bus.ac_busses[0].id.label(),
+        bus.ac_busses[0].powered,
+        bus.ac_busses[0].source.label(),
     );
-    canvas.vline(
-        right_drop_col,
-        drop_start,
-        layout.dc_feed_row - 1,
-        '│',
-        Style::Dim,
-    );
-    let left_bus_center = layout.bus_left_col + layout.bus_width / 2;
 
-    canvas.hline(
-        layout.ac_feed_row,
-        left_drop_col,
-        left_bus_center,
-        '─',
-        Style::Dim,
+    draw_bus_section(
+        canvas,
+        layout.ac_bus_row,
+        layout.ac_r_col,
+        layout.bus_width,
+        bus.ac_busses[1].id.label(),
+        bus.ac_busses[1].powered,
+        bus.ac_busses[1].source.label(),
     );
-    canvas.put_char(layout.ac_feed_row, left_drop_col, '┴', Style::Dim);
-    canvas.put_char(layout.ac_feed_row, left_bus_center, '┬', Style::Dim);
-    canvas.put(layout.ac_feed_row, left_drop_col + 3, "AC", Style::Dim);
 
-    canvas.hline(drop_start, tru_drop_col, right_drop_col, '─', Style::Dim);
-    canvas.put_char(drop_start, tru_drop_col, '└', Style::Dim);
-    canvas.put_char(drop_start, right_drop_col, '┤', Style::Dim);
-
-    canvas.hline(
-        layout.dc_feed_row,
-        tru_drop_col,
-        right_drop_col,
-        '─',
-        Style::Dim,
+    draw_power_source_card(
+        canvas,
+        layout.generator_row,
+        layout.generator_col,
+        layout.generator_width,
+        layout.card_height,
+        "GENERATOR",
+        bus.generator.state,
+        bus.generator.actual_output,
     );
-    canvas.put_char(layout.dc_feed_row, tru_drop_col, '┌', Style::Dim);
-    canvas.put_char(layout.dc_feed_row, right_drop_col, '┘', Style::Dim);
-    canvas.put(layout.dc_feed_row, tru_drop_col + 3, "DC", Style::Dim);
+
+    draw_power_lines(canvas, layout, bus);
 }
 
+fn draw_power_lines(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSystem) {
+    // Draw top to bottom so the terminal schematic follows the power path.
+    let battery_center = layout.battery_col + layout.battery_width / 2;
+    let dc_center = layout.dc_bus_col + layout.dc_bus_width / 2;
+    let tru_center = layout.tru_col + layout.converter_width / 2;
+    let inv_center = layout.inv_col + layout.converter_width / 2;
+    let ess_center = layout.ac_ess_col + layout.bus_width / 2;
+    let gen_center = layout.generator_col + layout.generator_width / 2;
+
+    let battery_bottom = layout.battery_row + layout.card_height - 1;
+    let dc_top = layout.dc_bus_row;
+    let dc_bottom = layout.dc_bus_row + 2;
+    let converter_top = layout.converter_row;
+    let converter_bottom = layout.converter_row + layout.card_height - 1;
+    let ac_top = layout.ac_bus_row;
+    let ac_bottom = layout.ac_bus_row + 2;
+    let generator_top = layout.generator_row;
+
+    let battery_style = if bus.battery_contactor.closed() {
+        battery_flow_style(bus.battery.flow)
+    } else {
+        Style::Dim
+    };
+    let dc_style = if bus.dc_bus.powered {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let tru_dc_style = if bus.tru_contactor.closed() {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let tru_ac_style = if bus.tru_input_contactor.closed() {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let inv_style = if bus.inverter_contactor.closed() {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let gen_style = if bus.generator_contactor.closed() {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let ess_style = if bus.ac_busses[0].powered {
+        Style::Online
+    } else {
+        Style::Dim
+    };
+    let tie_style = if bus.bus_tie.closed() {
+        Style::Online
+    } else {
+        Style::Offline
+    };
+
+    canvas.vline(battery_center, battery_bottom, dc_top, '│', battery_style);
+    canvas.put_char(battery_bottom, battery_center, '┬', battery_style);
+    canvas.put_char(dc_top, dc_center, '┴', battery_style);
+    canvas.put(
+        layout.battery_row + layout.card_height,
+        dc_center + 2,
+        "BAT DC",
+        battery_style,
+    );
+
+    let dc_branch_row = dc_bottom + 1;
+    let dc_drop_row = converter_top - 1;
+    canvas.vline(dc_center, dc_bottom, dc_branch_row, '│', dc_style);
+    canvas.hline_between(dc_branch_row, tru_center, dc_center, '─', tru_dc_style);
+    canvas.hline_between(dc_branch_row, dc_center, inv_center, '─', inv_style);
+    canvas.vline(tru_center, dc_branch_row, dc_drop_row, '│', tru_dc_style);
+    canvas.vline(inv_center, dc_branch_row, dc_drop_row, '│', inv_style);
+    canvas.put_char(dc_bottom, dc_center, '┬', dc_style);
+    canvas.put_char(dc_branch_row, dc_center, '┴', dc_style);
+    canvas.put_char(converter_top, tru_center, '┴', tru_dc_style);
+    canvas.put_char(converter_top, inv_center, '┴', inv_style);
+    let dc_label_row = dc_branch_row + 1;
+    canvas.put(dc_label_row, tru_center + 2, "TRU DC", tru_dc_style);
+    canvas.put(dc_label_row, inv_center - 10, "DC TO INV", inv_style);
+
+    let tru_ac_row = converter_bottom + 2;
+    let inv_ac_row = converter_bottom + 3;
+    canvas.vline(tru_center, converter_bottom, tru_ac_row, '│', tru_ac_style);
+    canvas.hline_between(tru_ac_row, tru_center, ess_center, '─', tru_ac_style);
+    canvas.put_char(converter_bottom, tru_center, '┬', tru_ac_style);
+    canvas.put_char(tru_ac_row, tru_center, '└', tru_ac_style);
+    canvas.put(tru_ac_row, layout.tru_col + 2, "AC TO TRU", tru_ac_style);
+
+    canvas.vline(inv_center, converter_bottom, inv_ac_row, '│', inv_style);
+    canvas.hline_between(inv_ac_row, ess_center, inv_center, '─', inv_style);
+    canvas.put_char(converter_bottom, inv_center, '┬', inv_style);
+    canvas.put_char(inv_ac_row, ess_center, '├', inv_style);
+    canvas.put_char(inv_ac_row, inv_center, '┘', inv_style);
+    canvas.put(tru_ac_row, inv_center - 8, "INV AC", inv_style);
+
+    canvas.vline(ess_center, tru_ac_row, ac_top, '│', ess_style);
+    canvas.put_char(tru_ac_row, ess_center, '┐', tru_ac_style);
+    canvas.put_char(ac_top, ess_center, '┴', ess_style);
+
+    let gen_feed_row = ac_bottom + 2;
+    canvas.vline(ess_center, ac_bottom, gen_feed_row, '│', gen_style);
+    canvas.hline_between(gen_feed_row, ess_center, gen_center, '─', gen_style);
+    canvas.vline(gen_center, gen_feed_row, generator_top, '│', gen_style);
+    canvas.put_char(ac_bottom, ess_center, '┬', gen_style);
+    canvas.put_char(gen_feed_row, ess_center, '└', gen_style);
+    canvas.put_char(gen_feed_row, gen_center, '┐', gen_style);
+    canvas.put_char(generator_top, gen_center, '┴', gen_style);
+    canvas.put(gen_feed_row - 1, ess_center + 2, "GEN AC", gen_style);
+
+    let tie_row = layout.ac_bus_row + 1;
+    let tie_start = layout.ac_ess_col + layout.bus_width;
+    let tie_end = layout.ac_r_col - 1;
+    canvas.hline(tie_row, tie_start, tie_end, '─', tie_style);
+    canvas.put_centered(
+        tie_row,
+        tie_start + (tie_end - tie_start) / 2,
+        if bus.bus_tie.closed() {
+            " TIE CLSD "
+        } else {
+            " TIE OPEN "
+        },
+        tie_style,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_power_source_card(
     canvas: &mut Canvas,
     row: usize,
@@ -328,36 +470,25 @@ fn draw_power_source_card(
     height: usize,
     title: &str,
     state: State,
-    power: ElectricalPower,
+    actual_output: PowerMeasurement,
 ) {
     canvas.box_outline(row, col, width, height, Style::Accent);
 
     let inner_center = col + width / 2;
 
     canvas.put_centered(row + 1, inner_center, title, Style::Accent);
-    canvas.hline(row + 2, col + 1, col + width - 2, '─', Style::Dim);
-
-    let state_text = state_text(state);
-    let state_style = style_from_state(state);
-    canvas.put(row + 3, col + 2, "STATE:", Style::Dim);
-    canvas.put(row + 3, col + 10, state_text, state_style);
-
-    canvas.put(row + 4, col + 2, "TYPE:", Style::Dim);
-    canvas.put(row + 4, col + 9, power.current_type.label(), Style::Normal);
-
-    canvas.put(row + 5, col + 2, "VOLTS:", Style::Dim);
+    canvas.put(row + 2, col + 2, "STATE:", Style::Dim);
     canvas.put(
-        row + 5,
+        row + 2,
         col + 10,
-        &format!("{:>3}V", power.voltage),
-        Style::Normal,
+        state_text(state),
+        style_from_state(state),
     );
-
-    canvas.put(row + 6, col + 2, "AMPS:", Style::Dim);
+    canvas.put(row + 3, col + 2, "OUT:", Style::Dim);
     canvas.put(
-        row + 6,
-        col + 9,
-        &format!("{:>3}A", power.amperage),
+        row + 3,
+        col + 7,
+        &format_measurement(actual_output),
         Style::Normal,
     );
 }
@@ -368,44 +499,70 @@ fn draw_tru_card(
     col: usize,
     width: usize,
     height: usize,
-    bus: &Bus,
+    bus: &ElectricalBusSystem,
 ) {
     canvas.box_outline(row, col, width, height, Style::Accent);
 
     let inner_center = col + width / 2;
 
     canvas.put_centered(row + 1, inner_center, "TRU", Style::Accent);
-    canvas.hline(row + 2, col + 1, col + width - 2, '─', Style::Dim);
-
-    canvas.put(row + 3, col + 2, "STATE:", Style::Dim);
+    canvas.put(row + 2, col + 2, "STATE:", Style::Dim);
     canvas.put(
-        row + 3,
+        row + 2,
         col + 10,
         state_text(bus.tru.state),
         style_from_state(bus.tru.state),
     );
-
-    canvas.put(row + 4, col + 2, "INPUT:", Style::Dim);
+    canvas.put(row + 2, col + 16, "IN:", Style::Dim);
     canvas.put(
-        row + 4,
-        col + 10,
-        &format_power(bus.tru.input),
+        row + 2,
+        col + 20,
+        &format_measurement(bus.tru.actual_input),
         Style::Normal,
     );
 
-    canvas.put(row + 5, col + 2, "OUTPUT:", Style::Dim);
+    canvas.put(row + 3, col + 2, "OUT:", Style::Dim);
     canvas.put(
-        row + 5,
+        row + 3,
+        col + 7,
+        &format_measurement(bus.tru.actual_output),
+        Style::Normal,
+    );
+}
+
+fn draw_inverter_card(
+    canvas: &mut Canvas,
+    row: usize,
+    col: usize,
+    width: usize,
+    height: usize,
+    bus: &ElectricalBusSystem,
+) {
+    canvas.box_outline(row, col, width, height, Style::Accent);
+
+    let inner_center = col + width / 2;
+
+    canvas.put_centered(row + 1, inner_center, "INVERTER", Style::Accent);
+    canvas.put(row + 2, col + 2, "STATE:", Style::Dim);
+    canvas.put(
+        row + 2,
         col + 10,
-        &format_power(bus.tru.output),
+        state_text(bus.inverter.state),
+        style_from_state(bus.inverter.state),
+    );
+    canvas.put(row + 2, col + 16, "IN:", Style::Dim);
+    canvas.put(
+        row + 2,
+        col + 20,
+        &format_measurement(bus.inverter.actual_input),
         Style::Normal,
     );
 
-    canvas.put(row + 6, col + 2, "AMPS:", Style::Dim);
+    canvas.put(row + 3, col + 2, "OUT:", Style::Dim);
     canvas.put(
-        row + 6,
-        col + 9,
-        &format!("{:>3}A", bus.tru.output.amperage),
+        row + 3,
+        col + 7,
+        &format_measurement(bus.inverter.actual_output),
         Style::Normal,
     );
 }
@@ -416,124 +573,48 @@ fn draw_battery_card(
     col: usize,
     width: usize,
     height: usize,
-    bus: &Bus,
+    bus: &ElectricalBusSystem,
 ) {
     canvas.box_outline(row, col, width, height, Style::Accent);
 
     let inner_center = col + width / 2;
 
     canvas.put_centered(row + 1, inner_center, "BATTERY", Style::Accent);
-    canvas.hline(row + 2, col + 1, col + width - 2, '─', Style::Dim);
-
-    canvas.put(row + 3, col + 2, "STATE:", Style::Dim);
+    canvas.put(row + 2, col + 2, "STATE:", Style::Dim);
     canvas.put(
-        row + 3,
+        row + 2,
         col + 10,
         state_text(bus.battery.state),
         style_from_state(bus.battery.state),
     );
-
-    canvas.put(row + 4, col + 2, "TYPE:", Style::Dim);
+    canvas.put(row + 2, col + 16, "CHG:", Style::Dim);
     canvas.put(
-        row + 4,
-        col + 9,
-        bus.battery.output.current_type.label(),
-        Style::Normal,
-    );
-
-    canvas.put(row + 5, col + 2, "CHARGE:", Style::Dim);
-    canvas.put(
-        row + 5,
-        col + 11,
+        row + 2,
+        col + 21,
         &format!("{:>3}%", bus.battery.charge.min(100)),
         battery_style(bus.battery.charge),
     );
 
-    canvas.put(row + 6, col + 2, "FLOW:", Style::Dim);
+    canvas.put(row + 3, col + 2, "FLOW:", Style::Dim);
     canvas.put(
-        row + 6,
+        row + 3,
         col + 9,
         bus.battery.flow.label(),
         battery_flow_style(bus.battery.flow),
     );
-}
-
-fn draw_bus(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
-    draw_bus_section(
-        canvas,
-        layout.bus_row,
-        layout.bus_left_col,
-        layout.bus_width,
-        "AC BUS L",
-        bus.sections[0].powered,
-    );
-
-    draw_bus_section(
-        canvas,
-        layout.bus_row,
-        layout.bus_right_col,
-        layout.bus_width,
-        "AC BUS R",
-        bus.sections[1].powered,
-    );
-
-    let left_center = layout.bus_left_col + layout.bus_width / 2;
-
-    canvas.vline(
-        left_center,
-        layout.ac_feed_row + 1,
-        layout.bus_row - 1,
-        '│',
-        Style::Dim,
-    );
-
-    let tie_style = if bus.bus_tie.closed() {
-        Style::Online
+    let voltage_direction = if bus.battery.flow == BatteryFlow::Charging {
+        "IN:"
     } else {
-        Style::Offline
+        "OUT:"
     };
-    let tie_row = layout.bus_row + 1;
-    let left_edge = layout.bus_left_col + layout.bus_width;
-    let right_edge = layout.bus_right_col - 1;
+    let power = if bus.battery.flow == BatteryFlow::Charging {
+        bus.battery.actual_input
+    } else {
+        bus.battery.actual_output
+    };
 
-    canvas.hline(tie_row, left_edge, right_edge, '─', tie_style);
-    let tie_label = format!(
-        "{} {}",
-        bus.bus_tie.name,
-        if bus.bus_tie.closed() {
-            "CLOSED"
-        } else {
-            "OPEN"
-        }
-    );
-    canvas.put_centered(layout.bus_row - 1, layout.center_col, &tie_label, tie_style);
-
-    draw_dc_bus_section(
-        canvas,
-        layout.dc_bus_row,
-        layout.center_col.saturating_sub(layout.bus_width / 2),
-        layout.bus_width,
-        bus,
-    );
-
-    canvas.put(
-        layout.loads_start_row - 1,
-        layout.gen_col,
-        "AC L CONSUMERS",
-        Style::Dim,
-    );
-    canvas.put(
-        layout.loads_start_row - 1,
-        layout.tru_col,
-        "DC CONSUMERS",
-        Style::Dim,
-    );
-    canvas.put(
-        layout.loads_start_row - 1,
-        layout.bat_col,
-        "AC R CONSUMERS",
-        Style::Dim,
-    );
+    canvas.put(row + 3, col + 18, voltage_direction, Style::Dim);
+    canvas.put(row + 3, col + 23, &format_measurement(power), Style::Normal);
 }
 
 fn draw_bus_section(
@@ -543,11 +624,12 @@ fn draw_bus_section(
     width: usize,
     label: &str,
     powered: bool,
+    source: &str,
 ) {
     canvas.box_outline(row, col, width, 3, Style::Accent);
 
     let bus_center_row = row + 1;
-    let status = if powered { "POWERED" } else { "OFFLINE" };
+    let status = if powered { source } else { "OFF" };
     let status_style = if powered {
         Style::Online
     } else {
@@ -555,25 +637,36 @@ fn draw_bus_section(
     };
 
     canvas.put(bus_center_row, col + 2, label, Style::Accent);
-    canvas.put(bus_center_row, col + 11, status, status_style);
+    canvas.put(bus_center_row, col + 15, status, status_style);
 }
 
-fn draw_dc_bus_section(canvas: &mut Canvas, row: usize, col: usize, width: usize, bus: &Bus) {
+fn draw_dc_bus_section(
+    canvas: &mut Canvas,
+    row: usize,
+    col: usize,
+    width: usize,
+    bus: &ElectricalBusSystem,
+) {
     canvas.box_outline(row, col, width, 3, Style::Accent);
-    canvas.put_char(row, col + width / 2, '┬', Style::Dim);
-
     let status_style = if bus.dc_bus.powered {
         Style::Online
     } else {
         Style::Offline
     };
+    canvas.put_char(row, col + width / 2, '┬', status_style);
+
     let source = match bus.dc_bus.source {
         DcBusSource::None => "OFF",
         DcBusSource::Tru => "TRU",
         DcBusSource::Battery => "BAT",
     };
-    let status = if let Some(power) = bus.dc_bus.power {
-        format!("{} {}", source, format_power(power))
+    let status = if bus.dc_bus.powered {
+        let power = match bus.dc_bus.source {
+            DcBusSource::None => PowerMeasurement::zero(crate::electrical::CurrentType::Dc),
+            DcBusSource::Tru => bus.tru.actual_output,
+            DcBusSource::Battery => bus.battery.actual_output,
+        };
+        format!("{} {}", source, format_measurement(power))
     } else {
         source.to_string()
     };
@@ -582,17 +675,18 @@ fn draw_dc_bus_section(canvas: &mut Canvas, row: usize, col: usize, width: usize
     canvas.put(row + 1, col + 10, &status, status_style);
 }
 
-fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
+fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSystem) {
     let list_start = layout.loads_start_row;
     let list_end = layout.footer_rule_row - 1;
     let list_capacity = list_end.saturating_sub(list_start) + 1;
+    let header_row = list_start.saturating_sub(1);
 
     let left_indices = bus
         .consumers
         .iter()
         .enumerate()
         .filter_map(|(idx, consumer)| {
-            (consumer.supply == ConsumerSupply::AcBus(BusSectionId::Left)).then_some(idx)
+            (consumer.supply == ConsumerSupply::AcBus(BusId::AcEss)).then_some(idx)
         })
         .collect::<Vec<_>>();
     let dc_indices = bus
@@ -606,15 +700,29 @@ fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         .iter()
         .enumerate()
         .filter_map(|(idx, consumer)| {
-            (consumer.supply == ConsumerSupply::AcBus(BusSectionId::Right)).then_some(idx)
+            (consumer.supply == ConsumerSupply::AcBus(BusId::AcBus1)).then_some(idx)
         })
         .collect::<Vec<_>>();
+
+    canvas.put(
+        header_row,
+        layout.loads_left_col,
+        "AC ESS CONSUMERS",
+        Style::Dim,
+    );
+    canvas.put(header_row, layout.loads_dc_col, "DC CONSUMERS", Style::Dim);
+    canvas.put(
+        header_row,
+        layout.loads_right_col,
+        "AC R CONSUMERS",
+        Style::Dim,
+    );
 
     draw_consumer_column(
         canvas,
         list_start,
         list_capacity,
-        layout.gen_col,
+        layout.loads_left_col,
         &left_indices,
         bus,
     );
@@ -622,7 +730,7 @@ fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         canvas,
         list_start,
         list_capacity,
-        layout.tru_col,
+        layout.loads_dc_col,
         &dc_indices,
         bus,
     );
@@ -630,7 +738,7 @@ fn draw_consumers(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         canvas,
         list_start,
         list_capacity,
-        layout.bat_col,
+        layout.loads_right_col,
         &right_indices,
         bus,
     );
@@ -642,7 +750,7 @@ fn draw_consumer_column(
     list_capacity: usize,
     label_col: usize,
     indices: &[usize],
-    bus: &Bus,
+    bus: &ElectricalBusSystem,
 ) {
     let mut visible = 0usize;
 
@@ -686,7 +794,7 @@ fn draw_consumer_column(
     }
 }
 
-fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
+fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSystem) {
     canvas.hline(
         layout.footer_rule_row,
         layout.frame_left + 2,
@@ -703,12 +811,12 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
         .filter(|c| c.required_power && c.is_powered)
         .count();
 
-    let left_style = if bus.sections[0].powered {
+    let ess_style = if bus.ac_busses[0].powered {
         Style::Online
     } else {
         Style::Offline
     };
-    let right_style = if bus.sections[1].powered {
+    let right_style = if bus.ac_busses[1].powered {
         Style::Online
     } else {
         Style::Offline
@@ -723,27 +831,28 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     } else {
         Style::Offline
     };
+    let inv_style = style_from_state(bus.inverter.state);
 
-    canvas.put(layout.footer_row, 3, "L:", Style::Dim);
+    canvas.put(layout.footer_row, 3, "ESS:", Style::Dim);
     canvas.put(
         layout.footer_row,
-        6,
-        if bus.sections[0].powered {
-            "POWERED"
+        8,
+        if bus.ac_busses[0].powered {
+            bus.ac_busses[0].source.label()
         } else {
-            "OFFLINE"
+            "OFF"
         },
-        left_style,
+        ess_style,
     );
 
     canvas.put(layout.footer_row, 17, "R:", Style::Dim);
     canvas.put(
         layout.footer_row,
         20,
-        if bus.sections[1].powered {
-            "POWERED"
+        if bus.ac_busses[1].powered {
+            bus.ac_busses[1].source.label()
         } else {
-            "OFFLINE"
+            "OFF"
         },
         right_style,
     );
@@ -759,26 +868,34 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     canvas.put(layout.footer_row, 44, "DC:", Style::Dim);
     canvas.put(layout.footer_row, 48, bus.dc_bus.source.label(), dc_style);
 
-    canvas.put(layout.footer_row, 56, "BAT:", Style::Dim);
+    canvas.put(layout.footer_row, 58, "INV:", Style::Dim);
     canvas.put(
         layout.footer_row,
-        61,
+        63,
+        state_text(bus.inverter.state),
+        inv_style,
+    );
+
+    canvas.put(layout.footer_row, 72, "BAT:", Style::Dim);
+    canvas.put(
+        layout.footer_row,
+        77,
         &format!("{:>3}%", bus.battery.charge),
         battery_style(bus.battery.charge),
     );
 
-    canvas.put(layout.footer_row, 68, "FLOW:", Style::Dim);
+    canvas.put(layout.footer_row, 86, "FLOW:", Style::Dim);
     canvas.put(
         layout.footer_row,
-        74,
+        92,
         bus.battery.flow.label(),
         battery_flow_style(bus.battery.flow),
     );
 
-    canvas.put(layout.footer_row, 81, "LD:", Style::Dim);
+    canvas.put(layout.footer_row, 102, "LD:", Style::Dim);
     canvas.put(
         layout.footer_row,
-        85,
+        106,
         &format!("{}/{}", powered_loads, bus.consumers.len()),
         if powered_required_loads == required_loads {
             Style::Online
@@ -790,7 +907,7 @@ fn draw_footer(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     draw_controls(canvas, layout, bus);
 }
 
-fn draw_controls(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
+fn draw_controls(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSystem) {
     let row = layout.controls_row;
     let generator_style = style_from_state(bus.generator.state);
     let battery_style = if bus.battery_master_on {
@@ -808,21 +925,21 @@ fn draw_controls(canvas: &mut Canvas, layout: &Layout, bus: &Bus) {
     canvas.put(row, 7, "GEN", Style::Dim);
     canvas.put(row, 11, state_text(bus.generator.state), generator_style);
 
-    canvas.put(row, 19, "[B]", Style::Accent);
-    canvas.put(row, 23, "BAT MASTER", Style::Dim);
+    canvas.put(row, 24, "[B]", Style::Accent);
+    canvas.put(row, 28, "BAT MASTER", Style::Dim);
     canvas.put(
         row,
-        34,
+        39,
         if bus.battery_master_on { "ON" } else { "OFF" },
         battery_style,
     );
 
-    canvas.put(row, 43, "[T]", Style::Accent);
-    canvas.put(row, 47, "BUS TIE", Style::Dim);
-    canvas.put(row, 55, bus.bus_tie_mode.label(), tie_style);
+    canvas.put(row, 53, "[T]", Style::Accent);
+    canvas.put(row, 57, "BUS TIE", Style::Dim);
+    canvas.put(row, 65, bus.bus_tie_mode.label(), tie_style);
 
-    canvas.put(row, 68, "[Q]", Style::Accent);
-    canvas.put(row, 72, "QUIT", Style::Dim);
+    canvas.put(row, 86, "[Q]", Style::Accent);
+    canvas.put(row, 90, "QUIT", Style::Dim);
 }
 
 fn consumer_label(
@@ -835,6 +952,7 @@ fn consumer_label(
     required_power: bool,
 ) -> String {
     let power = if is_powered { "ON" } else { "OFF" };
+    // R = required load, O = optional load
     let mode = if required_power { "R" } else { "O" };
     format!(
         "C{:02} {:.6} {}{}/{}A {} {}",
@@ -842,8 +960,21 @@ fn consumer_label(
     )
 }
 
-fn format_power(power: ElectricalPower) -> String {
-    format!("{} {}V", power.current_type.label(), power.voltage)
+fn format_measurement(power: PowerMeasurement) -> String {
+    format!(
+        "{}{}V/{}A",
+        power.current_type.label(),
+        format_compact_number(power.voltage),
+        format_compact_number(power.amperage)
+    )
+}
+
+fn format_compact_number(value: f32) -> String {
+    if (value - value.round()).abs() < 0.05 {
+        format!("{:.0}", value)
+    } else {
+        format!("{:.1}", value)
+    }
 }
 
 fn state_text(state: State) -> &'static str {
