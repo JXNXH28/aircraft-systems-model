@@ -391,6 +391,7 @@ fn draw_power_lines(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSys
         Style::Offline
     };
 
+    // Connection BAT -> DC BUS
     canvas.vline(battery_center, battery_bottom, dc_top, '│', battery_style);
     canvas.put_char(battery_bottom, battery_center, '┬', battery_style);
     canvas.put_char(dc_top, dc_center, '┴', battery_style);
@@ -403,39 +404,54 @@ fn draw_power_lines(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSys
 
     let dc_branch_row = dc_bottom + 1;
     let dc_drop_row = converter_top - 1;
+    let dc_label_row = dc_branch_row + 1;
+    let tru_ac_row = converter_bottom + 2;
+    let inv_ac_row = converter_bottom + 3;
+    let gen_feed_row = ac_bottom + 2;
+    let tie_row = layout.ac_bus_row + 1;
+    let tie_start = layout.ac_ess_col + layout.bus_width;
+    let tie_end = layout.ac_r_col - 1;
+
     canvas.vline(dc_center, dc_bottom, dc_branch_row, '│', dc_style);
+
+    // Connection DC BUS -> TRU
     canvas.hline_between(dc_branch_row, tru_center, dc_center, '─', tru_dc_style);
-    canvas.hline_between(dc_branch_row, dc_center, inv_center, '─', inv_style);
     canvas.vline(tru_center, dc_branch_row, dc_drop_row, '│', tru_dc_style);
+    canvas.put_char(dc_branch_row, tru_center, '┌', tru_dc_style);
+    canvas.put(dc_label_row, tru_center + 2, "TRU DC", tru_dc_style);
+
+    // Connection DC BUS -> INV
+    canvas.hline_between(dc_branch_row, dc_center, inv_center, '─', inv_style);
     canvas.vline(inv_center, dc_branch_row, dc_drop_row, '│', inv_style);
+    canvas.put_char(dc_branch_row, inv_center, '┐', inv_style);
+    canvas.put(dc_label_row, inv_center - 10, "DC TO INV", inv_style);
+
+    // Adaptors
     canvas.put_char(dc_bottom, dc_center, '┬', dc_style);
     canvas.put_char(dc_branch_row, dc_center, '┴', dc_style);
     canvas.put_char(converter_top, tru_center, '┴', tru_dc_style);
     canvas.put_char(converter_top, inv_center, '┴', inv_style);
-    let dc_label_row = dc_branch_row + 1;
-    canvas.put(dc_label_row, tru_center + 2, "TRU DC", tru_dc_style);
-    canvas.put(dc_label_row, inv_center - 10, "DC TO INV", inv_style);
 
-    let tru_ac_row = converter_bottom + 2;
-    let inv_ac_row = converter_bottom + 3;
+    // Connection AC ESS (Branch) -> TRU
     canvas.vline(tru_center, converter_bottom, tru_ac_row, '│', tru_ac_style);
     canvas.hline_between(tru_ac_row, tru_center, ess_center, '─', tru_ac_style);
     canvas.put_char(converter_bottom, tru_center, '┬', tru_ac_style);
     canvas.put_char(tru_ac_row, tru_center, '└', tru_ac_style);
-    canvas.put(tru_ac_row, layout.tru_col + 2, "AC TO TRU", tru_ac_style);
+    canvas.put(tru_ac_row, tru_center - 11, "AC TO TRU", tru_ac_style);
 
+    // Connection INV -> AC ESS (Branch)
     canvas.vline(inv_center, converter_bottom, inv_ac_row, '│', inv_style);
     canvas.hline_between(inv_ac_row, ess_center, inv_center, '─', inv_style);
     canvas.put_char(converter_bottom, inv_center, '┬', inv_style);
-    canvas.put_char(inv_ac_row, ess_center, '├', inv_style);
     canvas.put_char(inv_ac_row, inv_center, '┘', inv_style);
     canvas.put(tru_ac_row, inv_center - 8, "INV AC", inv_style);
 
+    // Connection AC ESS (Branch) -> AC ESS
     canvas.vline(ess_center, tru_ac_row, ac_top, '│', ess_style);
+    canvas.put_char(inv_ac_row, ess_center, '├', ess_style);
     canvas.put_char(tru_ac_row, ess_center, '┐', tru_ac_style);
     canvas.put_char(ac_top, ess_center, '┴', ess_style);
 
-    let gen_feed_row = ac_bottom + 2;
     canvas.vline(ess_center, ac_bottom, gen_feed_row, '│', gen_style);
     canvas.hline_between(gen_feed_row, ess_center, gen_center, '─', gen_style);
     canvas.vline(gen_center, gen_feed_row, generator_top, '│', gen_style);
@@ -445,9 +461,6 @@ fn draw_power_lines(canvas: &mut Canvas, layout: &Layout, bus: &ElectricalBusSys
     canvas.put_char(generator_top, gen_center, '┴', gen_style);
     canvas.put(gen_feed_row - 1, ess_center + 2, "GEN AC", gen_style);
 
-    let tie_row = layout.ac_bus_row + 1;
-    let tie_start = layout.ac_ess_col + layout.bus_width;
-    let tie_end = layout.ac_r_col - 1;
     canvas.hline(tie_row, tie_start, tie_end, '─', tie_style);
     canvas.put_centered(
         tie_row,
